@@ -6,40 +6,38 @@ import threading
 from typing import Any, Optional, Callable
 from functools import wraps
 
-_lock = threading.Lock()
-_store: dict = {}
-
-
 class TTLCache:
     def __init__(self, ttl_seconds: int = 3600, max_size: int = 256):
         self.ttl = ttl_seconds
         self.max_size = max_size
+        self._lock = threading.Lock()
+        self._store: dict = {}
 
     def get(self, key: str) -> Optional[Any]:
-        with _lock:
-            entry = _store.get(key)
+        with self._lock:
+            entry = self._store.get(key)
             if entry and time.time() < entry["expire"]:
                 return entry["value"]
             if entry:
-                del _store[key]
+                del self._store[key]
             return None
 
     def set(self, key: str, value: Any):
-        with _lock:
-            if len(_store) >= self.max_size:
+        with self._lock:
+            if key not in self._store and len(self._store) >= self.max_size:
                 # 淘汰最早过期的
-                earliest_key = min(_store, key=lambda k: _store[k]["expire"])
-                del _store[earliest_key]
-            _store[key] = {
+                earliest_key = min(self._store, key=lambda k: self._store[k]["expire"])
+                del self._store[earliest_key]
+            self._store[key] = {
                 "value": value,
                 "expire": time.time() + self.ttl,
             }
 
     def clear(self, prefix: str = ""):
-        with _lock:
-            keys_to_del = [k for k in _store if k.startswith(prefix)]
+        with self._lock:
+            keys_to_del = [k for k in self._store if k.startswith(prefix)]
             for k in keys_to_del:
-                del _store[k]
+                del self._store[k]
 
 
 # 全局缓存实例
