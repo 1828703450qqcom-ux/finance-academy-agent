@@ -38,6 +38,7 @@ Thumbs.db
 deploy_*.py
 diag*.py
 test_*.py
+!backend/tests/test_*.py
 do_*.py
 upload_*.py
 sync_*.py

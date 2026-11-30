@@ -1,26 +1,45 @@
 """
 文件分析路由 - 支持上传CSV/Excel/TXT等文件进行AI分析
 """
-from fastapi import APIRouter, UploadFile, File
+from fastapi import APIRouter, HTTPException, UploadFile, File
 from pydantic import BaseModel
 from typing import Optional
+from pathlib import Path
 import os
+import re
 import asyncio
 
 router = APIRouter(prefix="/api/research", tags=["file-analysis"])
 
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+_SAFE_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _resolve_upload_path(name: str) -> str:
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise HTTPException(status_code=400, detail="非法文件名")
+    base = Path(UPLOAD_DIR).resolve()
+    target = (base / name).resolve()
+    if target.parent != base:
+        raise HTTPException(status_code=400, detail="非法文件路径")
+    return str(target)
 
 
 @router.post("/upload-file")
 async def upload_file(session_id: str = "default", file: UploadFile = File(...)):
     """上传文件"""
-    filepath = os.path.join(UPLOAD_DIR, f"{session_id}_{file.filename}")
+    if not _SAFE_SESSION_RE.match(session_id):
+        raise HTTPException(status_code=400, detail="非法会话ID")
+    raw_name = os.path.basename(file.filename or "")
+    if not raw_name or raw_name in (".", ".."):
+        raise HTTPException(status_code=400, detail="非法文件名")
+    stored_name = f"{session_id}_{raw_name}"
+    filepath = _resolve_upload_path(stored_name)
     content = await file.read()
     with open(filepath, "wb") as f:
         f.write(content)
-    return {"filename": f"{session_id}_{file.filename}", "size": len(content), "session_id": session_id}
+    return {"filename": stored_name, "size": len(content), "session_id": session_id}
 
 
 @router.post("/analyze-file")
@@ -29,7 +48,7 @@ async def analyze_file(session_id: str = "default", filename: str = ""):
     from services.llm_service import call_minimax
     from database import SessionLocal, ChatHistory
 
-    filepath = os.path.join(UPLOAD_DIR, filename)
+    filepath = _resolve_upload_path(filename)
     if not os.path.exists(filepath):
         return {"error": "文件不存在"}
 

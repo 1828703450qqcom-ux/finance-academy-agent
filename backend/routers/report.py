@@ -1,6 +1,7 @@
 import os
 import json
-from fastapi import APIRouter, UploadFile, File, Body
+from pathlib import Path
+from fastapi import APIRouter, HTTPException, UploadFile, File, Body
 from database import SessionLocal, UploadedReport
 from services.report_service import analyze_report, parse_financial_report
 
@@ -10,20 +11,31 @@ UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
+def _resolve_report_path(name: str) -> str:
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise HTTPException(status_code=400, detail="非法文件名")
+    base = Path(UPLOAD_DIR).resolve()
+    target = (base / name).resolve()
+    if target.parent != base:
+        raise HTTPException(status_code=400, detail="非法文件路径")
+    return str(target)
+
+
 @router.post("/upload")
 async def upload_report(file: UploadFile = File(...)):
-    file_path = os.path.join(UPLOAD_DIR, file.filename)
+    safe_name = os.path.basename(file.filename or "")
+    file_path = _resolve_report_path(safe_name)
     with open(file_path, "wb") as f:
         content = await file.read()
         f.write(content)
 
-    company_name = file.filename.replace(".pdf", "").replace("年报", "").replace("半年报", "")
+    company_name = safe_name.replace(".pdf", "").replace("年报", "").replace("半年报", "")
     year = 2024
 
     db = SessionLocal()
     try:
         report = UploadedReport(
-            filename=file.filename,
+            filename=safe_name,
             file_path=file_path,
             company_name=company_name,
             year=year,
@@ -36,7 +48,7 @@ async def upload_report(file: UploadFile = File(...)):
 
     return {
         "report_id": report_id,
-        "filename": file.filename,
+        "filename": safe_name,
         "company_name": company_name,
         "year": year,
         "message": "上传成功",
@@ -93,7 +105,7 @@ async def list_reports():
 
 @router.get("/quick-analysis/{filename}")
 async def quick_analysis(filename: str):
-    file_path = os.path.join(UPLOAD_DIR, filename)
+    file_path = _resolve_report_path(filename)
     if not os.path.exists(file_path):
         return {"error": "文件不存在"}
 
