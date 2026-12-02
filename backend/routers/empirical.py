@@ -1,12 +1,32 @@
 import json
+import re
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, UploadFile, File
+from fastapi import APIRouter, HTTPException, UploadFile, File
 from schemas import EmpiricalRequest
 from database import SessionLocal, ResearchProject
 from crawlers.research_crawler import research_crawler
 
 router = APIRouter(prefix="/api/empirical", tags=["empirical"])
+
+_LATEX_ESCAPES = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+_LATEX_ESCAPE_RE = re.compile("|".join(re.escape(k) for k in _LATEX_ESCAPES))
+
+
+def _escape_latex(value: object) -> str:
+    """转义用户可控文本中的 LaTeX 特殊字符"""
+    return _LATEX_ESCAPE_RE.sub(lambda match: _LATEX_ESCAPES[match.group(0)], str(value))
 
 
 def run_regression(data: list, dependent: str, independent: list, model_type: str,
@@ -305,6 +325,8 @@ async def search_variable(variable_name: str):
 @router.post("/upload-data")
 async def upload_data(file: UploadFile = File(...)):
     """上传CSV/Excel数据文件"""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="缺少文件名")
     import io
     content = await file.read()
     try:
@@ -364,10 +386,14 @@ def result_to_latex(result: dict) -> str:
     if "error" in result:
         return f"% Error: {result['error']}"
 
+    raw_model_type = str(result.get("model_type") or "OLS")
+    safe_model_type = _escape_latex(raw_model_type)
+    safe_model_upper = _escape_latex(raw_model_type.upper())
+
     lines = [
         "\\begin{table}[htbp]",
         "\\centering",
-        f"\\caption{{{result.get('model_type', 'OLS')}回归结果}}",
+        f"\\caption{{{safe_model_type}回归结果}}",
         "\\begin{tabular}{lcccc}",
         "\\hline",
         "变量 & 系数 & 标准误 & t值 & p值 \\\\",
@@ -382,15 +408,16 @@ def result_to_latex(result: dict) -> str:
             sig = "^{**}"
         elif pv < 0.1:
             sig = "^{*}"
+        safe_var = _escape_latex(var)
         lines.append(
-            f"{var} & {stats['coef']:.4f}{sig} & ({stats['std_err']:.4f}) & [{stats['t_stat']:.4f}] & {stats['p_value']:.4f} \\\\"
+            f"{safe_var} & {stats['coef']:.4f}{sig} & ({stats['std_err']:.4f}) & [{stats['t_stat']:.4f}] & {stats['p_value']:.4f} \\\\"
         )
     lines.extend([
         "\\hline",
         f"$R^2$ & \\multicolumn{{4}}{{c}}{{{result.get('r_squared', 0):.4f}}} \\\\",
         f"Adj. $R^2$ & \\multicolumn{{4}}{{c}}{{{result.get('adj_r_squared', 0):.4f}}} \\\\",
         f"N & \\multicolumn{{4}}{{c}}{{{result.get('n_obs', 0)}}} \\\\",
-        f"Model & \\multicolumn{{4}}{{c}}{{{result.get('model_type', 'OLS').upper()}}} \\\\",
+        f"Model & \\multicolumn{{4}}{{c}}{{{safe_model_upper}}} \\\\",
         "\\hline",
         "\\multicolumn{5}{l}{\\footnotesize 注: $^{***}p<0.01, ^{**}p<0.05, ^{*}p<0.1$} \\\\",
         "\\end{tabular}",

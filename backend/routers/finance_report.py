@@ -8,6 +8,8 @@ from typing import Optional, List, Dict
 import asyncio
 import os
 import json
+import re
+from pathlib import Path
 import requests
 from datetime import datetime
 
@@ -15,6 +17,14 @@ router = APIRouter(prefix="/api/finance-report", tags=["finance-report"])
 
 REPORT_OUTPUT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "report_outputs")
 os.makedirs(REPORT_OUTPUT_DIR, exist_ok=True)
+_SAFE_STOCK_CODE_RE = re.compile(r"^[A-Za-z0-9]{1,12}$")
+
+
+def _validate_stock_code(stock_code: str) -> str:
+    code = (stock_code or "").strip()
+    if not _SAFE_STOCK_CODE_RE.match(code):
+        raise HTTPException(status_code=400, detail="非法股票代码")
+    return code
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
@@ -446,13 +456,14 @@ def _build_compare_prompt() -> str:
 @router.post("/generate")
 async def generate_finance_report(req: GenerateReportRequest):
     """生成金融研报"""
+    stock_code = _validate_stock_code(req.stock_code)
     from services.llm_service import call_minimax
 
     try:
-        financial_data = await _fetch_financial_data(req.stock_code, req.market)
-        company_info = await _fetch_company_info(req.stock_code, req.market)
+        financial_data = await _fetch_financial_data(stock_code, req.market)
+        company_info = await _fetch_company_info(stock_code, req.market)
         main_data = await asyncio.get_event_loop().run_in_executor(
-            None, _fetch_main_financial_data, req.stock_code
+            None, _fetch_main_financial_data, stock_code
         )
 
         # 预计算关键指标
@@ -504,8 +515,11 @@ async def generate_finance_report(req: GenerateReportRequest):
         logger = logging.getLogger("finance_report")
         logger.warning(f"REPORT_CONTENT_LENGTH: {len(report_content)}, FIRST_200: {report_content[:200]}")
 
-        report_id = f"{req.stock_code}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        report_path = os.path.join(REPORT_OUTPUT_DIR, f"{report_id}.md")
+        report_id = f"{stock_code}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        base_dir = Path(REPORT_OUTPUT_DIR).resolve()
+        report_path = (base_dir / f"{report_id}.md").resolve()
+        if report_path.parent != base_dir:
+            raise HTTPException(status_code=400, detail="非法报告输出路径")
         with open(report_path, "w", encoding="utf-8") as f:
             f.write(report_content)
 
@@ -513,10 +527,12 @@ async def generate_finance_report(req: GenerateReportRequest):
             "success": True,
             "report_id": report_id,
             "content": report_content,
-            "company_name": company_info.get("name", req.stock_code),
+            "company_name": company_info.get("name", stock_code),
             "generated_at": datetime.now().isoformat(),
             "key_metrics": key_metrics,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"生成研报失败: {str(e)}")
 
@@ -524,11 +540,12 @@ async def generate_finance_report(req: GenerateReportRequest):
 @router.post("/compare")
 async def compare_companies(req: CompareRequest):
     """同业对比分析"""
+    validated_codes = [_validate_stock_code(code) for code in req.stock_codes[:5]]
     from services.llm_service import call_minimax
 
     try:
         companies_data = []
-        for code in req.stock_codes[:5]:
+        for code in validated_codes:
             financial_data = await _fetch_financial_data(code, req.market)
             company_info = await _fetch_company_info(code, req.market)
             main_data = await asyncio.get_event_loop().run_in_executor(
@@ -557,6 +574,8 @@ async def compare_companies(req: CompareRequest):
         report = await loop.run_in_executor(None, _call)
 
         return {"success": True, "report": report, "companies": [d["code"] for d in companies_data]}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"对比分析失败: {str(e)}")
 
@@ -564,9 +583,12 @@ async def compare_companies(req: CompareRequest):
 @router.get("/financial-data/{stock_code}")
 async def get_financial_data(stock_code: str, market: str = "A"):
     """获取公司财务数据"""
+    safe_code = _validate_stock_code(stock_code)
     try:
-        data = await _fetch_financial_data(stock_code, market)
+        data = await _fetch_financial_data(safe_code, market)
         return {"success": True, "data": data}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"获取数据失败: {str(e)}")
 
@@ -574,8 +596,11 @@ async def get_financial_data(stock_code: str, market: str = "A"):
 @router.get("/company-info/{stock_code}")
 async def get_company_info(stock_code: str, market: str = "A"):
     """获取公司基本信息"""
+    safe_code = _validate_stock_code(stock_code)
     try:
-        info = await _fetch_company_info(stock_code, market)
+        info = await _fetch_company_info(safe_code, market)
         return {"success": True, "data": info}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"获取信息失败: {str(e)}")

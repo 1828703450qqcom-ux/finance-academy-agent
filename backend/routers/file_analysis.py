@@ -45,10 +45,14 @@ async def upload_file(session_id: str = "default", file: UploadFile = File(...))
 @router.post("/analyze-file")
 async def analyze_file(session_id: str = "default", filename: str = ""):
     """分析上传的文件"""
+    if not _SAFE_SESSION_RE.match(session_id):
+        raise HTTPException(status_code=400, detail="非法会话ID")
+    filepath = _resolve_upload_path(filename)
+    if not os.path.basename(filepath).startswith(f"{session_id}_"):
+        raise HTTPException(status_code=403, detail="无权访问其他会话的文件")
     from services.llm_service import call_minimax
     from database import SessionLocal, ChatHistory
 
-    filepath = _resolve_upload_path(filename)
     if not os.path.exists(filepath):
         return {"error": "文件不存在"}
 
